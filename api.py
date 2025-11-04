@@ -7,6 +7,7 @@ from flask import Flask, request, jsonify
 from flask_cors import CORS
 import numpy as np
 from neural_model import FPLNeuralScorer
+from continuous_learning import ContinuousLearner
 import os
 
 app = Flask(__name__)
@@ -15,6 +16,9 @@ CORS(app)  # Allow cross-origin requests from your frontend
 # Initialize model
 scorer = FPLNeuralScorer()
 model_loaded = False
+
+# Initialize continuous learner
+learner = ContinuousLearner()
 
 def ensure_model_loaded():
     """Ensure model is loaded (create default if not exists)"""
@@ -169,6 +173,90 @@ def score_player():
             'success': False,
             'error': str(e)
         }), 400
+
+@app.route('/learn/from-linear', methods=['POST'])
+def learn_from_linear():
+    """
+    Learn from linear model predictions (Basic/Rodeo models)
+    This allows the neural network to learn from your existing linear models
+    """
+    try:
+        data = request.get_json()
+        players = data.get('players', [])
+        linear_scores = data.get('linear_scores', [])
+        
+        if len(players) != len(linear_scores):
+            return jsonify({
+                'success': False,
+                'error': 'Players and scores must have same length'
+            }), 400
+        
+        # Learn from linear predictions
+        samples_added = learner.learn_from_linear_models(players, linear_scores)
+        
+        metadata = learner.load_metadata()
+        
+        return jsonify({
+            'success': True,
+            'samples_added': samples_added,
+            'total_samples_learned': metadata.get('total_samples', 0),
+            'message': f'Added {samples_added} samples from linear models. Model will improve over time!'
+        })
+    
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 400
+
+@app.route('/learn/retrain', methods=['POST'])
+def retrain_model():
+    """
+    Trigger incremental retraining if enough new data collected
+    """
+    try:
+        min_samples = request.json.get('min_samples', 100) if request.json else 100
+        
+        success = learner.incremental_retrain(min_new_samples=min_samples)
+        
+        metadata = learner.load_metadata()
+        
+        return jsonify({
+            'success': success,
+            'message': 'Model retrained successfully!' if success else 'Not enough new data yet (need 100+ samples)',
+            'total_samples': metadata.get('total_samples', 0),
+            'last_retrain': metadata.get('last_retrain')
+        })
+    
+    except Exception as e:
+        return jsonify({
+            'success': False,
+            'error': str(e)
+        }), 400
+
+@app.route('/learn/status', methods=['GET'])
+def learning_status():
+    """Get learning status"""
+    metadata = learner.load_metadata()
+    
+    # Check new data cache
+    new_data_count = 0
+    if os.path.exists(learner.new_data_file):
+        import pandas as pd
+        try:
+            df = pd.read_csv(learner.new_data_file)
+            new_data_count = len(df)
+        except:
+            pass
+    
+    return jsonify({
+        'success': True,
+        'total_samples_learned': metadata.get('total_samples', 0),
+        'new_data_samples': new_data_count,
+        'ready_for_retrain': new_data_count >= 100,
+        'last_retrain': metadata.get('last_retrain'),
+        'update_count': metadata.get('update_count', 0)
+    })
 
 @app.route('/compare', methods=['POST'])
 def compare_players():
